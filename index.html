@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio Output Device Tester</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { max-width: 760px; margin: 40px auto; padding: 0 18px; background: #111827; color: #e5e7eb; }
+    main { background: #1f2937; padding: 24px; border-radius: 16px; }
+    h1 { margin-top: 0; }
+    label { display: block; margin: 18px 0 8px; font-weight: 600; }
+    select, button, input { font: inherit; }
+    select { width: 100%; padding: 12px; border-radius: 8px; background: #111827; color: white; border: 1px solid #4b5563; }
+    .buttons { display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+    button { border: 0; border-radius: 8px; padding: 11px 16px; cursor: pointer; background: #2563eb; color: white; }
+    button.secondary { background: #4b5563; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    input[type="range"] { width: 100%; }
+    #status { margin-top: 18px; color: #93c5fd; min-height: 1.5em; }
+    .hint { color: #9ca3af; font-size: .92rem; line-height: 1.5; }
+    .row { display: flex; justify-content: space-between; gap: 12px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>🔊 Audio Output Tester</h1>
+  <p class="hint">Find your speakers, headphones, or Bluetooth audio devices and play a test tone through the selected output.</p>
+
+  <div class="buttons">
+    <button id="refresh">Refresh devices</button>
+    <button id="permission" class="secondary">Enable device names</button>
+  </div>
+
+  <label for="outputs">Audio output device</label>
+  <select id="outputs">
+    <option value="">Default output</option>
+  </select>
+
+  <label for="frequency" class="row"><span>Test frequency</span><span id="frequencyValue">440 Hz</span></label>
+  <input id="frequency" type="range" min="100" max="2000" value="440" step="10">
+
+  <label for="volume" class="row"><span>Volume</span><span id="volumeValue">20%</span></label>
+  <input id="volume" type="range" min="0" max="100" value="20">
+
+  <div class="buttons">
+    <button id="play">▶ Play test tone</button>
+    <button id="stop" class="secondary" disabled>■ Stop</button>
+  </div>
+
+  <div id="status" role="status">Ready. Refresh devices to begin.</div>
+  <p class="hint">If device names are hidden, click “Enable device names” and allow microphone access if prompted. This page does not record or transmit audio; the permission is used only to reveal device labels.</p>
+</main>
+
+<script>
+(() => {
+  const outputSelect = document.getElementById('outputs');
+  const status = document.getElementById('status');
+  const playButton = document.getElementById('play');
+  const stopButton = document.getElementById('stop');
+  const frequency = document.getElementById('frequency');
+  const volume = document.getElementById('volume');
+
+  let audioContext = null;
+  let oscillator = null;
+  let gainNode = null;
+  let mediaDestination = null;
+  let audioElement = null;
+  let currentSinkId = '';
+
+  async function loadDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      status.textContent = 'This browser does not support device enumeration.';
+      return;
+    }
+
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outputs = devices.filter(d => d.kind === 'audiooutput');
+      const selected = outputSelect.value;
+
+      outputSelect.replaceChildren();
+      const defaultOption = new Option('System default output', '');
+      outputSelect.add(defaultOption);
+
+      outputs.forEach((device, index) => {
+        const label = device.label || `Audio output ${index + 1} (name hidden)`;
+        outputSelect.add(new Option(label, device.deviceId));
+      });
+
+      if ([...outputSelect.options].some(o => o.value === selected)) {
+        outputSelect.value = selected;
+      }
+
+      status.textContent = `${outputs.length} audio output device(s) found.`;
+    } catch (error) {
+      status.textContent = `Could not list devices: ${error.message}`;
+    }
+  }
+
+  async function enableDeviceNames() {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone permission API is unavailable.');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(track => track.stop());
+      await loadDevices();
+      status.textContent = 'Device names refreshed. Microphone is not being used.';
+    } catch (error) {
+      status.textContent = `Permission was not granted: ${error.message}`;
+    }
+  }
+
+  async function ensureAudio() {
+    if (audioElement) return;
+
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    oscillator = audioContext.createOscillator();
+    gainNode = audioContext.createGain();
+    mediaDestination = audioContext.createMediaStreamDestination();
+    audioElement = new Audio();
+    audioElement.srcObject = mediaDestination.stream;
+    audioElement.autoplay = true;
+
+    oscillator.type = 'sine';
+    oscillator.frequency.value = Number(frequency.value);
+    gainNode.gain.value = Number(volume.value) / 100;
+
+    oscillator.connect(gainNode);
+    gainNode.connect(mediaDestination);
+    oscillator.start();
+
+    if (typeof audioElement.setSinkId !== 'function') {
+      throw new Error('Changing output devices is not supported in this browser. Try Chrome or Edge.');
+    }
+    await audioElement.setSinkId(outputSelect.value || '');
+    await audioContext.resume();
+  }
+
+  async function startTone() {
+    try {
+      await ensureAudio();
+      await audioContext.resume();
+      oscillator.frequency.setTargetAtTime(Number(frequency.value), audioContext.currentTime, 0.02);
+      gainNode.gain.setTargetAtTime(Number(volume.value) / 100, audioContext.currentTime, 0.02);
+      await audioElement.play();
+      playButton.disabled = true;
+      stopButton.disabled = false;
+      status.textContent = `Playing ${frequency.value} Hz through ${outputSelect.selectedOptions[0]?.text || 'system default'}.`;
+    } catch (error) {
+      status.textContent = `Audio error: ${error.message}`;
+    }
+  }
+
+  function stopTone() {
+    if (audioContext && gainNode) {
+      gainNode.gain.setTargetAtTime(0, audioContext.currentTime, 0.015);
+    }
+    if (audioElement) audioElement.pause();
+    playButton.disabled = false;
+    stopButton.disabled = true;
+    status.textContent = 'Playback stopped.';
+  }
+
+  outputSelect.addEventListener('change', async () => {
+    if (!audioElement) {
+      status.textContent = `Selected: ${outputSelect.selectedOptions[0].text}. Press Play to test it.`;
+      return;
+    }
+    try {
+      await audioElement.setSinkId(outputSelect.value || '');
+      status.textContent = `Output changed to: ${outputSelect.selectedOptions[0].text}.`;
+    } catch (error) {
+      status.textContent = `Could not switch output: ${error.message}`;
+    }
+  });
+
+  frequency.addEventListener('input', () => {
+    document.getElementById('frequencyValue').textContent = `${frequency.value} Hz`;
+    if (oscillator && audioContext) {
+      oscillator.frequency.setTargetAtTime(Number(frequency.value), audioContext.currentTime, 0.02);
+    }
+  });
+
+  volume.addEventListener('input', () => {
+    document.getElementById('volumeValue').textContent = `${volume.value}%`;
+    if (gainNode && audioContext) {
+      gainNode.gain.setTargetAtTime(Number(volume.value) / 100, audioContext.currentTime, 0.02);
+    }
+  });
+
+  document.getElementById('refresh').addEventListener('click', loadDevices);
+  document.getElementById('permission').addEventListener('click', enableDeviceNames);
+  playButton.addEventListener('click', startTone);
+  stopButton.addEventListener('click', stopTone);
+
+  navigator.mediaDevices?.addEventListener?.('devicechange', loadDevices);
+  loadDevices();
+})();
+</script>
+</body>
+</html>
